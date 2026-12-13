@@ -1,0 +1,20 @@
+{
+  "name": "Veldheer",
+  "short_name": "Veldheer",
+  "description": "Bouw je dorp, train je leger en verover de streek. Alleen of samen met vrienden.",
+  "lang": "nl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#9fd0ea",
+  "theme_color": "#2c5a3c",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
