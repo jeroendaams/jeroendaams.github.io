@@ -77,13 +77,18 @@ function confirmBox(title, text, yes, fn) {
 function doCmd(c) {
   if (!S) return;
   if (MP) {
-    if (!MP.issue(c)) toast(N.connected ? 'Dat kan nu niet.' : 'Geen verbinding. Probeer het zo opnieuw.', 'bad');
+    if (!MP.issue(c)) { toast(N.connected ? 'Dat kan nu niet.' : 'Geen verbinding. Probeer het zo opnieuw.', 'bad'); return; }
+    MP.update(40); // eigen opdracht meteen uitvoeren (de uitkomst komt via onResult)
+    syncMP();
     return;
   }
   onResult(c, E.exec(S, me, c));
 }
+function syncMP() {
+  if (MP && MP.S !== S) { S = MP.S; if (has3D) { SC.swapState(S); SC.sync(); } }
+}
 function onResult(c, res) {
-  if (MP) S = MP.S;
+  syncMP();
   if (!S) return;
   if (!res.ok) { if (res.msg) toast(res.msg, 'bad'); }
   else switch (c.k) {
@@ -432,7 +437,7 @@ async function olStart() {
     const slots = {};
     L.forEach((p, i) => { slots[p.uid] = i; });
     olStopLobby();
-    await N.update(`games/${code}`, { init: E.stateJSON(S0), 'meta/slots': slots, 'meta/startAt': N.TS, 'meta/pausedMs': 0, 'meta/status': 'run' });
+    await N.update(`games/${code}`, { init: E.stateJSON(S0), 'meta/slots': slots, 'meta/startAt': N.TS, 'meta/pausedMs': 0, 'meta/pv': Session.PROTO, 'meta/status': 'run' });
     N.remove(`lobby/${code}`).catch(() => {});
     olLoad(code);
   } catch (e) { olFail(fbErr(e)); }
@@ -453,6 +458,7 @@ async function olLoad(code) {
     if (!meta) { dropMyGame(code); return olFail('Dit spel bestaat niet meer.'); }
     if (meta.status !== 'run') return olLobby(code);
     if (!meta.slots || !(N.uid in meta.slots)) return olFail('Je doet niet mee aan dit spel.');
+    if ((meta.pv || 1) > Session.PROTO) return olFail('Dit spel gebruikt een nieuwere versie van Veldheer. Sluit de app helemaal af en open hem opnieuw.');
     const init = await N.get(`games/${code}/init`);
     if (typeof init !== 'string') return olFail('De wereld van dit spel ontbreekt.');
     loadPct = 0.2; renderMenu();
@@ -1426,7 +1432,7 @@ function loop(now) {
   if (!S) return;
   if (MP) guard('online', () => {
     MP.update(14);
-    if (MP.S !== S) { S = MP.S; if (has3D) { SC.swapState(S); SC.sync(); } }
+    syncMP();
     olTick(now);
   });
   else guard('spel', () => { if (!S.over && !paused) E.advance(S, dt * rate()); });

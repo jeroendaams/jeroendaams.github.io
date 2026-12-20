@@ -1587,7 +1587,8 @@ function exec(S, pid, c) {
     }
     case 'unq': if (!v) return needV(); return cancelQueued(S, v, c.i | 0) ? { ok: true } : { ok: false, msg: 'Niet meer in de wachtrij.' };
     case 'train': {
-      if (!v || !UNITS[c.u]) return needV();
+      if (!v) return needV();
+      if (!UNITS[c.u]) return { ok: false, msg: 'Onbekende eenheid.' };
       const n = Math.max(1, Math.min(9999, c.n | 0));
       return startTrain(S, v, c.u, n) ? { ok: true, n, u: c.u } : { ok: false, msg: 'Te weinig grondstoffen.' };
     }

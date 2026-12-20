@@ -13,6 +13,16 @@ const SNAP_REAL = 5;      // momentopname elke ±5 s echte tijd
 const SNAP_KEEP = 90;     // ±7,5 minuut terug
 const CHECK_REAL = 60;    // controlegetal elke minuut
 const CONFIRM_REAL = 20;  // ...pas delen als die tick 20 s oud is
+const PROTO = 2;          // versie van het opdrachtformaat (2: afzender in 'by', niet meer in 'u')
+
+// zoals Firebase opslaat: zonder null/undefined en zonder lege objecten
+function clean(v) {
+  if (v === null || v === undefined) return undefined;
+  if (typeof v !== 'object') return v;
+  const o = {};
+  for (const k in v) { const x = clean(v[k]); if (x !== undefined) o[k] = x; }
+  return Object.keys(o).length ? o : undefined;
+}
 
 function Session(o) {
   this.code = o.code; this.me = o.me; this.uid = o.uid;
@@ -53,7 +63,8 @@ P.paused = function () { return !!this.meta.pausedAt; };
 // een opdracht uit de database
 P.add = function (key, c) {
   if (!c || this.cmds.has(key) || typeof c.t !== 'number' || !(c.t >= 0) || typeof c.k !== 'string') return;
-  if (this.slotOf(c.u) !== c.p) return; // niet van die speler: negeren (op elke telefoon hetzelfde)
+  // afzender: 'by' (oude opdrachten hadden hem in 'u'); niet van die speler: negeren (op elke telefoon hetzelfde)
+  if (this.slotOf(c.by != null ? c.by : c.u) !== c.p) return;
   c = Object.assign({}, c, { _k: key, t: Math.floor(c.t) });
   this.cmds.set(key, c);
   const L = this.byTick.get(c.t);
@@ -131,13 +142,16 @@ P.compare = function (chk) {
 P.resync = function () { this.snaps.length = 0; this.base = null; this.hashes.clear(); this.replace(JSON.parse(this.initJSON)); this.replays++; };
 
 // een opdracht van jezelf versturen
+// De opdracht krijgt de vorige tick: jouw eigen telefoon rekent die meteen opnieuw (direct resultaat),
+// de anderen doen dat zodra hij binnenkomt. Terugrekenen kost maar een paar milliseconden.
 P.issue = function (c) {
   if (!this.net.connected()) return null;
   if (this.S.over) return null;
-  const t = Math.max(this.S.tick, this.clockTick()) + this.delay;
-  const cmd = Object.assign({}, c, { t, p: this.me, u: this.uid });
-  for (const k in cmd) if (cmd[k] === undefined) delete cmd[k];
-  return this.net.push(cmd);
+  const t = Math.max(0, this.S.tick - 1);
+  const cmd = clean(Object.assign({}, c, { t, p: this.me, by: this.uid }));
+  const key = this.net.push(cmd);
+  if (key) this.add(key, JSON.parse(JSON.stringify(cmd)));
+  return key;
 };
 P.pending = function () {
   let n = 0;
@@ -172,5 +186,6 @@ P.restore = function (d) {
   } catch (e) { return false; }
 };
 
+Session.PROTO = PROTO;
 root.VeldheerSession = Session;
 })(typeof window !== 'undefined' ? window : globalThis);
