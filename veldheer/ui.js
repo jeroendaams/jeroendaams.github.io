@@ -77,7 +77,7 @@ function confirmBox(title, text, yes, fn) {
 function doCmd(c) {
   if (!S) return;
   if (MP) {
-    if (!MP.issue(c)) { toast(N.connected ? 'Dat kan nu niet.' : 'Geen verbinding. Probeer het zo opnieuw.', 'bad'); return; }
+    if (!MP.issue(c)) { toast(MP.stopped() ? 'De beheerder heeft dit spel stopgezet.' : N.connected ? 'Dat kan nu niet.' : 'Geen verbinding. Probeer het zo opnieuw.', 'bad'); return; }
     MP.update(40); // eigen opdracht meteen uitvoeren (de uitkomst komt via onResult)
     syncMP();
     return;
@@ -234,6 +234,7 @@ function renderMenu() {
   if (menuStep === 'online') return renderOnlineHome(m);
   if (menuStep === 'online-nieuw') return renderOnlineNew(m);
   if (menuStep === 'lobby') return renderLobby(m);
+  if (menuStep === 'beheer') return renderAdmin(m);
   if (menuStep === 'laden') {
     m.innerHTML = `<div class="card"><h3>${esc(menuMsg || 'Bezig…')}</h3><div class="prog" style="margin-top:10px"><s style="width:${Math.round(loadPct * 100)}%"></s></div></div>
       <button class="btn alt wide" data-act="ol-cancel">Annuleren</button>`;
@@ -252,7 +253,7 @@ function renderMenu() {
   const mg = myGames().filter(g => g.status !== 'klaar').length;
   m.innerHTML = `${cont}<button class="btn wide${sv ? ' alt' : ''}" data-act="new-open" style="min-height:54px">Nieuw spel tegen de computer</button>
     <button class="btn wide alt" data-act="ol-home" style="min-height:54px">${ic('zwaarden')}Samen spelen (online)${mg ? ` · ${mg}` : ''}</button>
-    <p class="fine">Je voortgang wordt op dit toestel bewaard${cloud.ref ? ' en in je Claude-account' : ''}. <a href="#" data-act="import">Spel importeren</a></p>
+    <p class="fine">Je voortgang wordt op dit toestel bewaard${cloud.ref ? ' en in je Claude-account' : ''}. <a href="#" data-act="import">Spel importeren</a>${N && N.configured() ? ' · <a href="#" data-act="bh-open">Beheer</a>' : ''}</p>
     <input type="file" id="f-import" accept=".json,application/json" class="hide">`;
 }
 
@@ -330,8 +331,8 @@ function renderLobby(m) {
     <div class="card"><h3>Jouw volk</h3><div class="opt one">${tribeBtns(mine.tribe || 'kroon', 'ol-tribe')}</div></div>
     <div class="card"><h3>Naam van je dorp</h3><input class="field" id="f-dorp" maxlength="24" value="${esc(mine.village || '')}" autocomplete="off"></div>
     <div class="card"><h3>Instellingen</h3><p class="p" style="margin:0">${esc(E.SPEEDS[meta.speed] ? E.SPEEDS[meta.speed].name + ' (' + E.SPEEDS[meta.speed].desc.split(' · ')[0] + ')' : '')} · ${esc(E.DIFFS[meta.diff] ? E.DIFFS[meta.diff].name : '')} · ${meta.pcs || 0} computertegenstander${meta.pcs === 1 ? '' : 's'}</p></div>
-    ${host ? `<button class="btn go wide" data-act="ol-start">Start het spel</button><p class="fine">Start zodra iedereen er is. Wie later komt, kan niet meer meedoen.</p>` : `<p class="fine">Wachten tot ${esc(meta.hostName || 'de maker')} het spel start…</p>`}
-    <button class="btn alt wide" data-act="ol-leave">${host ? 'Spel opheffen' : 'Verlaten'}</button>`;
+    ${host ? `<button class="btn go wide" data-act="ol-start">Start het spel</button><p class="fine">Start zodra iedereen er is. Wie later komt, kan niet meer meedoen. Alleen de beheerder kan een spel verwijderen.</p>` : `<p class="fine">Wachten tot ${esc(meta.hostName || 'de maker')} het spel start…</p>`}
+    ${host ? '<button class="btn alt wide" data-act="ol-home">Terug</button>' : '<button class="btn alt wide" data-act="ol-leave">Verlaten</button>'}`;
 }
 function lobbyList() {
   const meta = OL.meta || {};
@@ -398,9 +399,10 @@ function olLobby(code) {
   menuStep = 'lobby'; menuMsg = '';
   $('#menu').innerHTML = '<p class="fine">Laden…</p>';
   let first = true;
-  OL.lobbyUnsubs.push(N.watch(`games/${code}/meta`, meta => {
+  OL.lobbyUnsubs.push(N.watch(`games/${code}/meta`, (meta, err) => {
     if (menuStep !== 'lobby' || OL.code !== code) return;
-    if (!meta) { dropMyGame(code); return olFail('De maker heeft dit spel opgeheven.'); }
+    if (err) return olFail(fbErr(err));
+    if (!meta) { dropMyGame(code); return olFail('Dit spel is verwijderd.'); }
     OL.meta = meta;
     if (meta.status === 'run') { olStopLobby(); return olLoad(code); }
     if (first) { first = false; renderMenu(); }
@@ -415,12 +417,9 @@ function olLobby(code) {
   }));
 }
 async function olLeave() {
-  const code = OL.code, host = OL.meta && OL.meta.host === N.uid;
+  const code = OL.code;
   olStop();
-  try {
-    if (host) { await N.remove(`lobby/${code}`); await N.remove(`games/${code}`); }
-    else await N.remove(`games/${code}/players/${N.uid}`);
-  } catch (e) { /* toch weg */ }
+  try { await N.remove(`games/${code}/players/${N.uid}`); } catch (e) { /* toch weg */ }
   dropMyGame(code);
   OL.code = null; menuStep = 'online'; renderMenu();
 }
@@ -472,7 +471,14 @@ async function olLoad(code) {
     for (const k of sess.cmds.keys()) sess.reported.add(k);
     const local = load('veldheer.mp.' + code);
     if (!sess.restore(local)) sess.restore(await N.get(`games/${code}/snap`));
-    OL.unsubs.push(N.watch(`games/${code}/meta`, m => { if (m && MP === sess) { OL.meta = m; sess.meta = m; } }));
+    let gone = false;
+    OL.unsubs.push(N.watch(`games/${code}/meta`, (m, err) => {
+      if (err) return;
+      if (!m) { gone = true; if (MP === sess) olGone(code); return; }
+      const was = sess.stopped();
+      OL.meta = m; sess.meta = m;
+      if (MP === sess && was !== sess.stopped()) showStopped();
+    }));
     OL.unsubs.push(N.watch(`games/${code}/players`, ps => { OL.players = ps || {}; if (MP === sess) checkPeers(); }));
     OL.unsubs.push(N.presence(`games/${code}/players/${N.uid}`));
     menuMsg = 'Bijrekenen…';
@@ -484,6 +490,7 @@ async function olLoad(code) {
       await new Promise(r => setTimeout(r, 0));
     }
     if (menuStep !== 'laden') { olStop(); return; }
+    if (gone) { dropMyGame(code); return olFail('Dit spel is verwijderd.'); }
     MP = sess; S = sess.S; me = pid;
     readSet.clear(); (local && local.read || []).forEach(id => readSet.add(id));
     const lastId = Math.max(0, ...((S.ev[me] || []).map(e => e.id)));
@@ -494,9 +501,23 @@ async function olLoad(code) {
     enterGame();
     const missed = (S.ev[me] || []).filter(e => e.id > seenEv && !e.minor && !e.chat);
     seenEv = lastId;
-    if (missed.length > 2) welcomeBack(missed, null);
+    if (MP.stopped()) showStopped();
+    else if (missed.length > 2) welcomeBack(missed, null);
     else missed.forEach(e => toast(e.text, e.kind));
   } catch (e) { olFail(fbErr(e)); }
+}
+// de beheerder heeft het spel verwijderd terwijl je speelt
+function olGone(code) {
+  toMenu();
+  dropMyGame(code);
+  olFail('De beheerder heeft dit spel verwijderd.');
+}
+// de beheerder heeft het spel stopgezet of laat het weer verder gaan
+function showStopped() {
+  if (S.over) return;
+  if (MP.stopped()) modal('<h2>Spel stopgezet</h2><p class="p" id="stopgezet">De beheerder heeft dit spel stopgezet. Je kunt de wereld nog bekijken, maar niets meer doen.</p><div class="btns"><button class="btn" data-act="quit">Naar het hoofdmenu</button><button class="btn alt" data-act="modal-close">Bekijk de wereld</button></div>');
+  else { if ($('#stopgezet')) closeModal(); toast('Het spel gaat weer verder.', 'good'); }
+  if (sheet.kind) renderSheet(true);
 }
 function welcomeBack(evs, ms) {
   const list = evs.slice(-16).map(e => `<div class="${e.kind}">${esc(e.text)}</div>`).join('');
@@ -529,10 +550,63 @@ function olTick(now) {
   }
 }
 function olPause(on) {
-  if (!isHost()) return;
+  if (!isHost() || MP.stopped()) return;
   const m = OL.meta;
   if (on && !m.pausedAt) N.update(`games/${OL.code}/meta`, { pausedAt: N.TS }).catch(() => {});
   else if (!on && m.pausedAt) N.update(`games/${OL.code}/meta`, { pausedAt: null, pausedMs: (m.pausedMs || 0) + Math.max(0, N.now() - m.pausedAt) }).catch(() => {});
+}
+
+/* ---------- beheer: inloggen, spellen stopzetten en verwijderen ---------- */
+const BH = { games: null, err: '', busy: false };
+function bhErr(e) {
+  const m = (e && (e.code || e.message)) || '';
+  if (/invalid-credential|invalid-login|wrong-password|user-not-found|invalid-email/i.test(m)) return 'Gebruikersnaam of wachtwoord klopt niet.';
+  if (/too-many-requests/.test(m)) return 'Te vaak geprobeerd. Wacht even en probeer het opnieuw.';
+  if (/operation-not-allowed/.test(m)) return 'Inloggen met een wachtwoord staat nog niet aan in Firebase (zie BEHEER.md).';
+  if (/permission/i.test(m)) return 'Dit account heeft geen beheerdersrechten, of de regels in Firebase zijn nog niet bijgewerkt (zie BEHEER.md).';
+  return fbErr(e);
+}
+function renderAdmin(m) {
+  const back = '<button class="btn alt wide" data-act="menu-back">Terug</button>';
+  const err = BH.err ? `<div class="warn">${esc(BH.err)}</div>` : '';
+  if (BH.busy) { m.innerHTML = `<div class="card"><h3>Beheer</h3><p class="p" style="margin:0">Bezig…</p></div>${back}`; return; }
+  if (!N.admin.loggedIn()) {
+    m.innerHTML = `${err}<form class="card" id="bh-form"><h3>Inloggen als beheerder</h3>
+      <div style="display:grid;gap:8px"><input class="field" id="f-bh-naam" placeholder="Gebruikersnaam" aria-label="Gebruikersnaam" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false">
+      <input class="field" id="f-bh-ww" type="password" placeholder="Wachtwoord" aria-label="Wachtwoord" autocomplete="current-password">
+      <button class="btn go wide" type="submit">Inloggen</button></div></form>${back}`;
+    return;
+  }
+  const rows = (BH.games || []).map(g => {
+    const t = g.meta, run = t.status === 'run', code = esc(g.code);
+    const st = t.stop ? 'Stopgezet' : run ? (t.pausedAt ? 'Gepauzeerd' : 'Bezig') : t.status === 'lobby' ? 'Wacht op start' : 'Onvolledig';
+    const names = g.players.map(p => p && p.name).filter(Boolean).join(', ');
+    const info = [E.SPEEDS[t.speed] && E.SPEEDS[t.speed].name, t.created && new Date(t.created).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' })].filter(Boolean).join(' · ');
+    return `<div class="card"><div class="row" style="gap:8px"><span class="grow"><span class="tt">${code} · ${st}</span><br><span class="sub">Spel van ${esc(t.hostName || '?')}${info ? ' · ' + esc(info) : ''}</span></span></div>
+      <p class="sub" style="margin:4px 0 10px">Spelers: ${esc(names || 'geen')}</p>
+      <div class="row" style="gap:8px">${run ? `<button class="btn alt grow" data-act="${t.stop ? 'bh-resume' : 'bh-stop'}" data-code="${code}">${t.stop ? 'Hervatten' : 'Stopzetten'}</button>` : ''}<button class="btn war grow" data-act="bh-del" data-code="${code}">Verwijderen</button></div></div>`;
+  }).join('');
+  m.innerHTML = `${err}${BH.games ? rows || '<div class="card"><p class="p" style="margin:0">Er zijn geen online spellen.</p></div>' : ''}
+    <button class="btn wide" data-act="bh-open">Vernieuwen</button>
+    <button class="btn alt wide" data-act="bh-logout">Uitloggen</button>${back}`;
+}
+// voer iets uit als beheerder en toon daarna de verse lijst
+async function bhRun(fn, done) {
+  if (BH.busy) return;
+  BH.busy = true; BH.err = '';
+  const show = () => { if (menuStep === 'beheer') renderMenu(); };
+  show();
+  try {
+    await N.admin.init();
+    if (fn) await fn();
+    if (done) toast(done, 'good');
+    BH.games = N.admin.loggedIn() ? (await N.admin.list()).sort((a, b) => (b.meta.created || 0) - (a.meta.created || 0)) : null;
+  } catch (e) {
+    BH.err = bhErr(e);
+    if (e && /permission/i.test(e.code || '')) { BH.games = null; await N.admin.logout().catch(() => {}); }
+  }
+  BH.busy = false;
+  show();
 }
 
 /* ---------- spel starten en laden ---------- */
@@ -646,7 +720,7 @@ function updateHud() {
   document.body.classList.toggle('multi', nv > 1);
   const left = (E.GAME_LEN - S.t) / rate();
   const isPaused = MP ? MP.paused() : paused;
-  hud.clock.textContent = S.over ? 'Afgelopen' : isPaused ? 'Pauze' : MP && !N.connected ? 'Offline' : MP && MP.behind() > 3 ? 'Bijwerken' : pauses() ? `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}` : fmt(left);
+  hud.clock.textContent = S.over ? 'Afgelopen' : MP && MP.stopped() ? 'Gestopt' : isPaused ? 'Pauze' : MP && !N.connected ? 'Offline' : MP && MP.behind() > 3 ? 'Bijwerken' : pauses() ? `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}` : fmt(left);
   $('#clock').classList.toggle('warnc', !!(MP && (!N.connected || isPaused)));
   const act = v.builds.filter(b => b.key !== 'wonder').length, nq = (v.queue || []).length, fo = E.focusOf(S, v);
   const bt = fo !== 'uit' ? (nq ? '+' + nq : '') : `${2 - act}${nq ? ' +' + nq : ''}`;
@@ -655,7 +729,7 @@ function updateHud() {
   bc.classList.toggle('free', fo === 'uit' && act < 2 && !nq);
   bc.classList.toggle('auto', fo !== 'uit');
   hud.score.textContent = num(E.score(S, ME()));
-  $('#btn-pause').classList.toggle('hide', !pauses() || (MP && !isHost()) || !!S.over);
+  $('#btn-pause').classList.toggle('hide', !pauses() || (MP && (!isHost() || MP.stopped())) || !!S.over);
   const unread = S.reports.filter(r => r.pid === me && !readSet.has(r.id)).length;
   const bp = $('#b-post'); bp.classList.toggle('hide', !unread); bp.textContent = unread > 9 ? '9+' : unread;
   const hm = hostileMoves();
@@ -1171,7 +1245,7 @@ const PANELS = {
     const wonder = S.wonderOpen ? 'De bouwplannen zijn gevonden. Bouw het wonder in je hoofddorp (Hoofdgebouw 10 nodig).' : `De bouwplannen duiken op over ${fmtGs(E.GAME_LEN * 0.35 - S.t)}.`;
     const game = MP ? `
         <div class="li" style="cursor:default"><span class="grow tt">Spelcode ${esc(OL.code)}</span><span class="sub">${N.connected ? 'verbonden' : 'offline'}</span></div>
-        ${isHost() && pauses() && !S.over ? `<button class="li" data-act="pause"><span class="grow tt">${MP.paused() ? 'Ga verder (voor iedereen)' : 'Pauzeer voor iedereen'}</span></button>` : ''}
+        ${isHost() && pauses() && !S.over && !MP.stopped() ? `<button class="li" data-act="pause"><span class="grow tt">${MP.paused() ? 'Ga verder (voor iedereen)' : 'Pauzeer voor iedereen'}</span></button>` : ''}
         <button class="li" data-act="quit"><span class="grow tt">Naar het hoofdmenu</span><span class="sub">het spel loopt door</span></button>`
       : `${pauses() && !S.over ? `<button class="li" data-act="pause"><span class="grow tt">Pauzeer het spel</span></button>` : ''}
         <button class="li" data-act="save"><span class="grow tt">Nu opslaan</span><span class="sub">${cloud.ref ? 'toestel + account' : 'op dit toestel'}</span></button>
@@ -1234,6 +1308,12 @@ function act(b) {
     case 'continue': continueGame(); return;
     case 'end-new': closeModal(); if (MP) { toMenu(); return; } toMenu(); menuStep = 'nieuw'; renderMenu(); return;
     case 'import': { const f = $('#f-import'); if (f) f.click(); return; }
+    // beheer
+    case 'bh-open': menuStep = 'beheer'; $('#screen').scrollTop = 0; bhRun(); return;
+    case 'bh-logout': bhRun(() => N.admin.logout()); return;
+    case 'bh-stop': confirmBox(`Spel ${d.code} stopzetten?`, 'De tijd staat stil en niemand kan nog iets doen. Je kunt het spel later hervatten.', 'Ja, stopzetten', () => bhRun(() => N.admin.stop(d.code), 'Spel stopgezet')); return;
+    case 'bh-resume': bhRun(() => N.admin.resume(d.code), 'Spel hervat'); return;
+    case 'bh-del': confirmBox(`Spel ${d.code} verwijderen?`, 'Het spel verdwijnt voor alle spelers. Dit kan niet ongedaan gemaakt worden.', 'Ja, verwijderen', () => bhRun(() => N.admin.remove(d.code), 'Spel verwijderd')); return;
     // online menu
     case 'ol-home': olStop(); MP = null; menuStep = 'online'; menuMsg = ''; renderMenu(); $('#screen').scrollTop = 0; return;
     case 'ol-new': if (!needName()) return; menuStep = 'online-nieuw'; renderMenu(); $('#screen').scrollTop = 0; return;
@@ -1245,7 +1325,7 @@ function act(b) {
     case 'ol-joincode': olJoin(d.code); return;
     case 'ol-open': if (!needName()) return; olOpen(d.code); return;
     case 'ol-start': olStart(); return;
-    case 'ol-leave': confirmBox(OL.meta && OL.meta.host === N.uid ? 'Spel opheffen?' : 'Spel verlaten?', OL.meta && OL.meta.host === N.uid ? 'Het spel verdwijnt voor iedereen.' : 'Je kunt later opnieuw meedoen zolang het spel nog niet begonnen is.', 'Ja', olLeave); return;
+    case 'ol-leave': confirmBox('Spel verlaten?', 'Je kunt later opnieuw meedoen zolang het spel nog niet begonnen is.', 'Ja', olLeave); return;
     case 'ol-cancel': olStop(); menuStep = 'online'; renderMenu(); return;
     case 'ol-tribe': N.update(`games/${OL.code}/players/${N.uid}`, { tribe: d.v }).then(() => renderMenu()).catch(() => toast('Opslaan lukt niet.', 'bad')); newOpts.tribe = d.v; return;
     case 'ol-share': {
@@ -1405,6 +1485,13 @@ document.addEventListener('change', e => {
     if (nm) N.update(`games/${OL.code}/players/${N.uid}`, { village: nm }).catch(() => {});
   }
   if (e.target.id === 'f-import' && e.target.files && e.target.files[0]) importGame(e.target.files[0]);
+});
+document.addEventListener('submit', e => {
+  if (e.target.id !== 'bh-form') return;
+  e.preventDefault();
+  const nm = $('#f-bh-naam').value, ww = $('#f-bh-ww').value;
+  if (!nm.trim() || !ww) { toast('Vul je gebruikersnaam en wachtwoord in.', 'bad'); return; }
+  bhRun(() => N.admin.login(nm, ww));
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;

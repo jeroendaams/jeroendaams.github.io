@@ -59,6 +59,7 @@ P.clockTick = function () {
 P.target = function () { return Math.min(this.clockTick(), this.endTick); };
 P.behind = function () { return this.S.over ? 0 : Math.max(0, this.target() - this.S.tick); };
 P.paused = function () { return !!this.meta.pausedAt; };
+P.stopped = function () { return !!this.meta.stop; }; // stopgezet door de beheerder
 
 // een opdracht uit de database
 P.add = function (key, c) {
@@ -146,7 +147,7 @@ P.resync = function () { this.snaps.length = 0; this.base = null; this.hashes.cl
 // de anderen doen dat zodra hij binnenkomt. Terugrekenen kost maar een paar milliseconden.
 P.issue = function (c) {
   if (!this.net.connected()) return null;
-  if (this.S.over) return null;
+  if (this.S.over || this.stopped()) return null;
   const t = Math.max(0, this.S.tick - 1);
   const cmd = clean(Object.assign({}, c, { t, p: this.me, by: this.uid }));
   const key = this.net.push(cmd);
